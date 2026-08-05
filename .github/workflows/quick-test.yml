@@ -111,7 +111,7 @@ jobs:
       fail-fast: false
       matrix:
         clang: [20]
-        config: [asan, ubsan]
+        config: [asan, ubsan, tsan]
     steps:
       - uses: actions/checkout@v7
       - name: install dependencies
