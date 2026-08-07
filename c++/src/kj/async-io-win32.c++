@@ -818,6 +818,36 @@ Promise<Array<SocketAddress>> SocketAddress::lookupHost(
 
 // =======================================================================================
 
+bool isTransientAcceptError(DWORD error) {
+  // AcceptEx() reports the state of the connection it accepted, not the state of the listener. A
+  // client that completes the handshake and then resets before the server gets around to accepting
+  // leaves a dead connection in the queue, and that is what surfaces here. Such an error says
+  // nothing about the listener's health, so accept() must take the next connection rather than
+  // fail: ConnectionReceiver::accept() reports only permanent errors.
+  //
+  // This mirrors the errno values the Unix implementation retries on, expressed in both Win32 and
+  // Winsock terms because an overlapped completion may report either spelling. Note that
+  // ERROR_OPERATION_ABORTED is deliberately absent -- that means the operation was cancelled, which
+  // must propagate -- as are WSAENOTSOCK and WSAEINVAL, which indicate a genuinely broken listener.
+  switch (error) {
+    case ERROR_NETNAME_DELETED:
+    case ERROR_CONNECTION_ABORTED:
+    case ERROR_SEM_TIMEOUT:
+    case WSAECONNRESET:
+    case WSAECONNABORTED:
+    case WSAETIMEDOUT:
+    case WSAENETDOWN:
+    case WSAENETRESET:
+    case WSAEHOSTDOWN:
+    case WSAEHOSTUNREACH:
+    case WSAENETUNREACH:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
 class FdConnectionReceiver final: public ConnectionReceiver, public OwnedFd {
 public:
   FdConnectionReceiver(Win32EventPort& eventPort, SOCKET fd,
@@ -858,6 +888,10 @@ public:
         (Win32EventPort::IoResult ioResult) mutable
         -> Promise<Own<AsyncIoStream>> {
       if (ioResult.errorCode != ERROR_SUCCESS) {
+        if (isTransientAcceptError(ioResult.errorCode)) {
+          // The queued connection died before we could take it. Move on to the next one.
+          return accept();
+        }
         KJ_FAIL_WIN32("AcceptEx()", ioResult.errorCode) { break; }
       } else {
         SOCKET me = fd;
